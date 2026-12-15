@@ -20,6 +20,6 @@ resource "aws_key_pair" "main" {
 resource "local_sensitive_file" "private_key" {
   content         = tls_private_key.main.private_key_pem
   filename        = "${path.module}/../votingapp.pem"
-  file_permission = "0600"
+  file_permission = "0400"
 }
 

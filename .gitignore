@@ -33,3 +33,7 @@ crash.log
 # Project 1: keys, secrets and local files never go to git
 .env
 *.env
+
+# Generated SSH configuration and host keys
+ssh_config
+.known_hosts
