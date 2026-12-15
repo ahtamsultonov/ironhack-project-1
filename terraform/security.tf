@@ -83,10 +83,10 @@ resource "aws_security_group" "data" {
   }
 
   ingress {
-    description     = "Redis from web and worker"
-    from_port       = 6379
-    to_port         = 6379
-    protocol        = "tcp"
+    description = "Redis from web and worker"
+    from_port   = 6379
+    to_port     = 6379
+    protocol    = "tcp"
     security_groups = [
       aws_security_group.web.id,
       aws_security_group.worker.id
@@ -94,10 +94,10 @@ resource "aws_security_group" "data" {
   }
 
   ingress {
-    description     = "PostgreSQL from web and worker"
-    from_port       = 5432
-    to_port         = 5432
-    protocol        = "tcp"
+    description = "PostgreSQL from web and worker"
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
     security_groups = [
       aws_security_group.web.id,
       aws_security_group.worker.id
