@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KEY="$ROOT/votingapp.pem"
 CONFIG="$ROOT/ssh_config"
+KNOWN_HOSTS="$ROOT/.known_hosts"
 
 if [[ ! -f "$KEY" ]]; then
     echo "ERROR: votingapp.pem not found. Run Terraform apply first."
@@ -19,23 +20,35 @@ DATA_IP=$(terraform -chdir="$ROOT/terraform" output -raw data_private_ip)
 cat > "$CONFIG" <<CONFIG
 Host votingapp-web
     HostName $WEB_IP
-    User ec2-user
+    User ubuntu
     IdentityFile $KEY
     IdentitiesOnly yes
+    UserKnownHostsFile $KNOWN_HOSTS
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
 
 Host votingapp-worker
     HostName $WORKER_IP
-    User ec2-user
+    User ubuntu
     IdentityFile $KEY
     IdentitiesOnly yes
     ProxyJump votingapp-web
+    UserKnownHostsFile $KNOWN_HOSTS
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
 
 Host votingapp-data
     HostName $DATA_IP
-    User ec2-user
+    User ubuntu
     IdentityFile $KEY
     IdentitiesOnly yes
     ProxyJump votingapp-web
+    UserKnownHostsFile $KNOWN_HOSTS
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
 CONFIG
 
 chmod 600 "$CONFIG"

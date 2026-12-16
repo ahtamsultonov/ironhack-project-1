@@ -1,12 +1,11 @@
-# The three servers. Tag Name them web-server, worker-server and data-server so the whole class talks about the same machines.
-# Latest Amazon Linux 2023 AMI
-data "aws_ami" "amazon_linux" {
+# Finds the latest official Ubuntu 24.04 LTS image published by Canonical.
+data "aws_ami" "ubuntu" {
   most_recent = true
-  owners      = ["amazon"]
+  owners      = ["099720109477"]
 
   filter {
     name   = "name"
-    values = ["al2023-ami-2023.*-x86_64"]
+    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
   }
 
   filter {
@@ -22,7 +21,7 @@ data "aws_ami" "amazon_linux" {
 
 # Web server
 resource "aws_instance" "web" {
-  ami                         = data.aws_ami.amazon_linux.id
+  ami                         = data.aws_ami.ubuntu.id
   instance_type               = "t3.small"
   subnet_id                   = aws_subnet.public.id
   vpc_security_group_ids      = [aws_security_group.web.id]
@@ -40,8 +39,8 @@ resource "aws_instance" "web" {
 
 # Worker server
 resource "aws_instance" "worker" {
-  ami                    = data.aws_ami.amazon_linux.id
-  instance_type          = "t3.small"
+  ami                    = data.aws_ami.ubuntu.id
+  instance_type          = "t3.medium"
   subnet_id              = aws_subnet.app.id
   vpc_security_group_ids = [aws_security_group.worker.id]
   key_name               = aws_key_pair.main.key_name
@@ -57,7 +56,7 @@ resource "aws_instance" "worker" {
 
 # Data server
 resource "aws_instance" "data" {
-  ami                    = data.aws_ami.amazon_linux.id
+  ami                    = data.aws_ami.ubuntu.id
   instance_type          = "t3.small"
   subnet_id              = aws_subnet.data.id
   vpc_security_group_ids = [aws_security_group.data.id]

@@ -27,6 +27,6 @@ output "vote_url" {
 
 output "result_url" {
   description = "Results application URL"
-  value       = "http://${aws_instance.web.public_ip}:4000"
+  value       = "http://${aws_instance.web.public_ip}:8080"
 }
 
