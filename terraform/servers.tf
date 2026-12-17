@@ -8,10 +8,10 @@ data "aws_ami" "ubuntu" {
     values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
   }
 
-  filter {
-    name   = "architecture"
-    values = ["x86_64"]
-  }
+  # filter {
+  #   name   = "architecture"
+  #   values = ["x86_64"]
+  # }
 
   filter {
     name   = "virtualization-type"
@@ -33,8 +33,10 @@ resource "aws_instance" "web" {
   }
 
   tags = {
-    Name = "web-server"
+    Name    = "web-server"
+    student = "akhtam"
   }
+  depends_on = [aws_route_table_association.public]
 }
 
 # Worker server
@@ -50,8 +52,10 @@ resource "aws_instance" "worker" {
   }
 
   tags = {
-    Name = "worker-server"
+    Name    = "worker-server"
+    student = "akhtam"
   }
+  depends_on = [aws_route_table_association.app, aws_nat_gateway.main]
 }
 
 # Data server
@@ -67,6 +71,8 @@ resource "aws_instance" "data" {
   }
 
   tags = {
-    Name = "data-server"
+    Name    = "data-server"
+    student = "akhtam"
   }
+  depends_on = [aws_route_table_association.data, aws_nat_gateway.main]
 }
