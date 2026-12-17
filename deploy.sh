@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
@@ -8,17 +8,33 @@ TF_DIR="$ROOT/terraform"
 SSH_CONFIG="$ROOT/ssh_config"
 SECRET_FILE="$ROOT/.secrets/db_password"
 
+trap 'echo "ERROR: Deployment failed near line $LINENO." >&2' ERR
+
 echo "== Voting App deployment =="
 
-for tool in terraform ssh scp tar curl; do
+# Required local tools
+for tool in terraform ssh scp tar curl openssl; do
     command -v "$tool" >/dev/null || {
         echo "ERROR: Missing tool: $tool"
         exit 1
     }
 done
 
-[[ -f "$SECRET_FILE" ]] || {
-    echo "ERROR: Database password file missing."
+# Create and protect the database password.
+mkdir -p "$ROOT/.secrets"
+chmod 700 "$ROOT/.secrets"
+
+if [[ ! -f "$SECRET_FILE" ]]; then
+    echo "Generating database password..."
+    openssl rand -hex 32 > "$SECRET_FILE"
+fi
+
+chmod 600 "$SECRET_FILE"
+
+DB_PASSWORD="$(< "$SECRET_FILE")"
+
+[[ "$DB_PASSWORD" =~ ^[a-fA-F0-9]{64}$ ]] || {
+    echo "ERROR: Database password must be a 64-character hexadecimal value."
     exit 1
 }
 
@@ -27,22 +43,23 @@ done
     exit 1
 }
 
-DB_PASSWORD="$(< "$SECRET_FILE")"
-[[ ${#DB_PASSWORD} -ge 32 ]] || {
-    echo "ERROR: Database password is too short."
-    exit 1
-}
-
+# Get addresses from Terraform.
 WEB_IP="$(terraform -chdir="$TF_DIR" output -raw web_public_ip)"
 WORKER_IP="$(terraform -chdir="$TF_DIR" output -raw worker_private_ip)"
 DATA_IP="$(terraform -chdir="$TF_DIR" output -raw data_private_ip)"
 
+# Generate the project's SSH configuration.
 bash "$ROOT/scripts/make-ssh-config.sh"
 
+# Wait for SSH and first boot to finish.
 for host in votingapp-data votingapp-worker votingapp-web; do
     echo "Checking $host..."
     ssh -F "$SSH_CONFIG" "$host" 'sudo -n true'
+    ssh -F "$SSH_CONFIG" "$host" \
+        'sudo cloud-init status --wait >/dev/null 2>&1 || true'
 done
+
+# ==================== STAGE 1: DATA ====================
 
 echo "== Stage 1: Configure data server =="
 
@@ -51,22 +68,29 @@ ssh -F "$SSH_CONFIG" votingapp-data \
 set -euo pipefail
 
 DATA_IP="$1"
-REDIS_CONF=/etc/redis/redis.conf
-PG_CONF=/etc/postgresql/16/main/postgresql.conf
-PG_HBA=/etc/postgresql/16/main/pg_hba.conf
 
-# Redis: follow instructor configuration.
+# Install Redis and PostgreSQL.
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    redis-server postgresql
+
+# Configure Redis to accept connections from the VPC.
 sed -i \
-    -e 's/^bind .*/bind 0.0.0.0 ::1/' \
+    -e "s/^bind .*/bind 127.0.0.1 $DATA_IP/" \
     -e 's/^protected-mode .*/protected-mode no/' \
-    "$REDIS_CONF"
+    /etc/redis/redis.conf
 
-# PostgreSQL: follow instructor configuration.
-sed -i "s/^#\?listen_addresses.*/listen_addresses = '*'/" "$PG_CONF"
+# Configure PostgreSQL.
+PG_DIR=/etc/postgresql/16/main
 
-# Ensure the VPC authentication rule exists exactly once.
-sed -i '/10\.0\.0\.0\/16/d' "$PG_HBA"
-echo 'host    all    all    10.0.0.0/16    scram-sha-256' >> "$PG_HBA"
+sed -i \
+    "s/^#\?listen_addresses.*/listen_addresses = 'localhost,$DATA_IP'/" \
+    "$PG_DIR/postgresql.conf"
+
+# Allow connections from the project VPC.
+sed -i '/10\.0\.0\.0\/16/d' "$PG_DIR/pg_hba.conf"
+echo 'host all all 10.0.0.0/16 scram-sha-256' \
+    >> "$PG_DIR/pg_hba.conf"
 
 systemctl restart redis-server
 systemctl restart postgresql
@@ -74,37 +98,34 @@ systemctl restart postgresql
 systemctl is-active --quiet redis-server
 systemctl is-active --quiet postgresql
 
-echo "Data services restarted."
+echo "Redis and PostgreSQL configured."
 REMOTE
 
-echo "== Set PostgreSQL password =="
-
+# Set PostgreSQL password through stdin.
 printf "ALTER USER postgres WITH PASSWORD '%s';\n" "$DB_PASSWORD" |
     ssh -F "$SSH_CONFIG" votingapp-data \
     'sudo -u postgres psql -v ON_ERROR_STOP=1'
 
-unset DB_PASSWORD
-
-echo "== Data server health checks =="
-
-REDIS_STATUS="$(ssh -F "$SSH_CONFIG" votingapp-data 'redis-cli ping')"
-[[ "$REDIS_STATUS" == "PONG" ]] || {
-    echo "ERROR: Redis health check failed."
-    exit 1
-}
+# Check data services.
+ssh -F "$SSH_CONFIG" votingapp-data \
+    'redis-cli ping | grep -q PONG'
 
 ssh -F "$SSH_CONFIG" votingapp-data \
     'pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres'
 
-echo "Stage 1 successful: Redis and PostgreSQL are healthy."
+echo "Stage 1 successful: Data server healthy."
+
+# ==================== STAGE 2: WORKER ====================
 
 echo "== Stage 2: Deploy worker =="
 
 DB_PASSWORD="$(< "$SECRET_FILE")"
 
-# Create deployment directories and service account.
 ssh -F "$SSH_CONFIG" votingapp-worker 'sudo bash -s' <<'REMOTE'
 set -euo pipefail
+
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dotnet-sdk-10.0
 
 id worker >/dev/null 2>&1 || \
     useradd --system --no-create-home --shell /usr/sbin/nologin worker
@@ -120,7 +141,7 @@ tar -C "$ROOT/worker" -czf - . |
     ssh -F "$SSH_CONFIG" votingapp-worker \
     'sudo tar -xzf - -C /opt/votingapp/src'
 
-# Configure worker environment securely.
+# Configure worker environment.
 printf '%s\n' \
     "DB_HOST=$DATA_IP" \
     "DB_USERNAME=postgres" \
@@ -133,7 +154,7 @@ printf '%s\n' \
 
 unset DB_PASSWORD
 
-# Build worker application.
+# Build worker.
 ssh -F "$SSH_CONFIG" votingapp-worker 'sudo bash -s' <<'REMOTE'
 set -euo pipefail
 
@@ -144,7 +165,7 @@ dotnet publish /opt/votingapp/src/Worker.csproj \
 chown -R worker:worker /opt/votingapp/worker
 REMOTE
 
-# Install systemd unit.
+# Install worker systemd unit.
 scp -F "$SSH_CONFIG" "$ROOT/systemd/worker.service" \
     votingapp-worker:/tmp/worker.service
 
@@ -161,21 +182,29 @@ systemctl enable worker
 systemctl restart worker
 
 systemctl is-active --quiet worker
-systemctl status worker --no-pager
 REMOTE
 
 echo "Stage 2 successful: Worker deployed."
+
+# ==================== STAGE 3: WEB ====================
 
 echo "== Stage 3: Deploy Vote and Result =="
 
 DB_PASSWORD="$(< "$SECRET_FILE")"
 
-# Create service users and directories.
+# Install runtimes and create service users.
 ssh -F "$SSH_CONFIG" votingapp-web 'sudo bash -s' <<'REMOTE'
 set -euo pipefail
 
-id vote >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin vote
-id result >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin result
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    python3-venv python3-pip nodejs npm
+
+id vote >/dev/null 2>&1 || \
+    useradd --system --no-create-home --shell /usr/sbin/nologin vote
+
+id result >/dev/null 2>&1 || \
+    useradd --system --no-create-home --shell /usr/sbin/nologin result
 
 install -d -o vote -g vote -m 755 /opt/votingapp/vote
 install -d -o result -g result -m 755 /opt/votingapp/result
@@ -191,11 +220,11 @@ tar -C "$ROOT/vote" -czf - . |
 ssh -F "$SSH_CONFIG" votingapp-web 'sudo bash -s' <<'REMOTE'
 set -euo pipefail
 
-apt-get update
-apt-get install -y python3-venv
-
 python3 -m venv /opt/votingapp/vote/venv
-/opt/votingapp/vote/venv/bin/pip install -r /opt/votingapp/vote/requirements.txt
+
+/opt/votingapp/vote/venv/bin/pip install \
+    -r /opt/votingapp/vote/requirements.txt
+
 chown -R vote:vote /opt/votingapp/vote
 REMOTE
 
@@ -210,6 +239,7 @@ set -euo pipefail
 
 cd /opt/votingapp/result
 npm ci --omit=dev
+
 chown -R result:result /opt/votingapp/result
 REMOTE
 
@@ -245,8 +275,12 @@ scp -F "$SSH_CONFIG" \
 ssh -F "$SSH_CONFIG" votingapp-web 'sudo bash -s' <<'REMOTE'
 set -euo pipefail
 
-install -o root -g root -m 644 /tmp/vote.service /etc/systemd/system/vote.service
-install -o root -g root -m 644 /tmp/result.service /etc/systemd/system/result.service
+install -o root -g root -m 644 \
+    /tmp/vote.service /etc/systemd/system/vote.service
+
+install -o root -g root -m 644 \
+    /tmp/result.service /etc/systemd/system/result.service
+
 rm -f /tmp/vote.service /tmp/result.service
 
 systemctl daemon-reload
@@ -258,3 +292,29 @@ systemctl is-active --quiet result
 REMOTE
 
 echo "Stage 3 successful: Vote and Result deployed."
+
+# ==================== FINAL HEALTH CHECKS ====================
+
+echo "== Final health checks =="
+
+ssh -F "$SSH_CONFIG" votingapp-worker \
+    'sudo systemctl is-active worker'
+
+ssh -F "$SSH_CONFIG" votingapp-web \
+    'sudo systemctl is-active vote result'
+
+ssh -F "$SSH_CONFIG" votingapp-web \
+    'curl -fsS -o /dev/null http://localhost:80'
+
+ssh -F "$SSH_CONFIG" votingapp-web \
+    'curl -fsS -o /dev/null http://localhost:8080'
+
+curl -fsS -o /dev/null --max-time 10 "http://$WEB_IP"
+curl -fsS -o /dev/null --max-time 10 "http://$WEB_IP:8080"
+
+echo
+echo "======================================"
+echo "DEPLOYMENT SUCCESSFUL"
+echo "Vote:   http://$WEB_IP"
+echo "Result: http://$WEB_IP:8080"
+echo "======================================"
