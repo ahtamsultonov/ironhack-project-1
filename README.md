@@ -455,29 +455,6 @@ Database credentials and SSH private keys are kept outside the repository to pre
 | Application service management | Manual startup was repetitive and unreliable | Created systemd unit files |
 | Deployment complexity | Manual deployment required many repeated steps | Automated deployment with `deploy.sh` |
 
-## Looking back: What did not go as planned and what I would do differently
-
-### What did not go as planned
-
-The project involved several troubleshooting steps.
-
-- Incorrect security-group rules initially prevented SSH access.
-- An availability-zone and instance-type compatibility issue interrupted EC2 provisioning.
-- Redis configuration initially prevented application connections.
-- Rebuilding infrastructure changed private IP addresses and caused the Worker to use an outdated address.
-- The Result application initially did not listen on the expected port.
-- Manually configuring multiple servers required repetitive commands and increased the possibility of mistakes.
-
-### How I fixed these problems
-
-- Corrected the security-group rules and SSH configuration.
-- Adjusted the infrastructure configuration for EC2 provisioning.
-- Updated Redis configuration and restricted access using security groups.
-- Used Terraform outputs to retrieve current private IP addresses.
-- Configured the Result application to listen on port 8080.
-- Created `deploy.sh` to automate server preparation, application deployment, and service configuration.
-- Used systemd to manage application startup and restarts.
-
 ### What I would do differently next time
 
 1. **Plan the infrastructure before provisioning:** Define the network architecture, subnet ranges, routing, and security-group rules before creating AWS resources.
