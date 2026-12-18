@@ -13,8 +13,6 @@ This is the repository of Project 1 of the Ironhack DevOps and Cloud Engineering
 | `verify-teardown.sh` | After your `terraform destroy`, it proves nothing that bills is left in AWS |
 | `.lab/handle.sh` | Prints your handle (your IAM user name in lowercase). Terraform and the teardown proof use it. **Do not delete it** |
 
-## Your own README
-
 # Voting App on Three AWS Servers
 
 A distributed voting application deployed on three AWS EC2 servers using Terraform, Ubuntu, Redis, PostgreSQL, and systemd.
